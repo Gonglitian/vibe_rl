@@ -137,6 +137,66 @@ class TestEvaluator:
         assert float(r1.mean_return) == float(r2.mean_return)
         assert float(r1.mean_length) == float(r2.mean_length)
 
+    def test_eval_metrics_min_max(self):
+        env, env_params = make("CartPole-v1")
+        config = DQNConfig(hidden_sizes=(16, 16))
+        agent_state = DQN.init(jax.random.PRNGKey(0), (4,), 2, config)
+
+        def greedy_act(agent_state, obs):
+            return jnp.argmax(agent_state.params(obs))
+
+        r = evaluate(
+            greedy_act, agent_state, env, env_params,
+            n_episodes=8, max_steps=100, rng=jax.random.PRNGKey(3),
+        )
+        assert float(r.min_return) <= float(r.mean_return) <= float(r.max_return)
+
+
+# ---- Data policy rollout tests ----
+
+class TestRollout:
+    def test_rollout_shapes_and_mask(self):
+        from vibe_rl.runner import Rollout, rollout
+
+        env, env_params = make("CartPole-v1")
+        config = DQNConfig(hidden_sizes=(16, 16))
+        agent_state = DQN.init(jax.random.PRNGKey(0), (4,), 2, config)
+
+        def greedy_act(agent_state, obs):
+            return jnp.argmax(agent_state.params(obs))
+
+        ro = rollout(
+            greedy_act, agent_state, env, env_params,
+            max_steps=120, rng=jax.random.PRNGKey(5),
+        )
+        assert isinstance(ro, Rollout)
+        assert ro.obs.shape == (120, 4)
+        assert ro.reward.shape == (120,)
+        assert ro.valid.shape == (120,)
+        # length equals number of valid steps
+        assert int(ro.length) == int(ro.valid.sum())
+        # total_return is the sum over valid (masked) rewards
+        assert jnp.isclose(ro.total_return, jnp.sum(ro.reward))
+        # mask is a prefix: once invalid, stays invalid
+        v = ro.valid
+        assert bool(jnp.all(v[1:] <= v[:-1]))
+
+    def test_rollout_jittable(self):
+        from vibe_rl.runner import rollout
+
+        env, env_params = make("CartPole-v1")
+        config = DQNConfig(hidden_sizes=(16, 16))
+        agent_state = DQN.init(jax.random.PRNGKey(0), (4,), 2, config)
+
+        @partial(jax.jit, static_argnums=(0,))
+        def _run(max_steps, state, key):
+            def greedy_act(s, obs):
+                return jnp.argmax(s.params(obs))
+            return rollout(greedy_act, state, env, env_params, max_steps=max_steps, rng=key)
+
+        ro = _run(80, agent_state, jax.random.PRNGKey(1))
+        assert ro.obs.shape == (80, 4)
+
 
 # ---- PPO PureJaxRL runner tests ----
 

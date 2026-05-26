@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from vibe_rl.algorithms.a2c.config import A2CConfig
 from vibe_rl.algorithms.dqn.config import DQNConfig
 from vibe_rl.algorithms.ppo.config import PPOConfig
 from vibe_rl.algorithms.sac.config import SACConfig
@@ -26,7 +27,7 @@ class TestPresetRegistry:
     @pytest.mark.parametrize("name", list(PRESETS.keys()))
     def test_preset_algo_type(self, name: str) -> None:
         _, config = PRESETS[name]
-        assert isinstance(config.algo, (PPOConfig, DQNConfig, SACConfig))
+        assert isinstance(config.algo, (PPOConfig, A2CConfig, DQNConfig, SACConfig))
 
     def test_expected_presets_exist(self) -> None:
         expected = {"cartpole_ppo", "cartpole_dqn", "pendulum_sac", "gridworld_dqn"}

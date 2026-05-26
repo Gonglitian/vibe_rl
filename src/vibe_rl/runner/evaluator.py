@@ -32,6 +32,35 @@ class EvalMetrics(NamedTuple):
     mean_return: chex.Array
     std_return: chex.Array
     mean_length: chex.Array
+    min_return: chex.Array
+    max_return: chex.Array
+
+
+class Rollout(NamedTuple):
+    """A single recorded trajectory (one episode).
+
+    All array fields have a leading ``max_steps`` axis.  Steps after the
+    episode terminated are *invalid* — use ``valid`` (a boolean mask) to
+    select real transitions.  This makes the rollout fixed-shape and thus
+    JIT/vmap-friendly while still representing variable-length episodes.
+
+    Fields:
+        obs:     ``(max_steps, *obs_shape)`` observation at each step.
+        action:  ``(max_steps, ...)`` action taken.
+        reward:  ``(max_steps,)`` reward received.
+        done:    ``(max_steps,)`` terminal flag for the step.
+        valid:   ``(max_steps,)`` True for steps that are part of the episode.
+        total_return: scalar undiscounted episode return.
+        length:  scalar number of valid steps.
+    """
+
+    obs: chex.Array
+    action: chex.Array
+    reward: chex.Array
+    done: chex.Array
+    valid: chex.Array
+    total_return: chex.Array
+    length: chex.Array
 
 
 class _EpisodeCarry(NamedTuple):
@@ -118,8 +147,85 @@ def evaluate(
         mean_return=jnp.mean(returns),
         std_return=jnp.std(returns),
         mean_length=jnp.mean(lengths.astype(jnp.float32)),
+        min_return=jnp.min(returns),
+        max_return=jnp.max(returns),
     )
 
 
 # Pre-jitted version for convenience (caller can also jit externally).
 jit_evaluate = jax.jit(evaluate, static_argnames=("act_fn", "env", "n_episodes", "max_steps"))
+
+
+def rollout(
+    act_fn: callable,
+    agent_state: chex.ArrayTree,
+    env: Environment,
+    env_params: EnvParams,
+    *,
+    max_steps: int,
+    rng: chex.PRNGKey,
+) -> Rollout:
+    """Roll out a policy for one episode, recording the full trajectory.
+
+    This is the "data policy rollout" used for dataset collection, video
+    rendering, and detailed inspection.  The loop is a fixed-length
+    ``lax.scan`` over *max_steps*; once the episode terminates, subsequent
+    steps are frozen and marked invalid via the ``valid`` mask, so the
+    output is fixed-shape (JIT/vmap-friendly) yet faithfully represents a
+    variable-length episode.
+
+    Args:
+        act_fn: ``(agent_state, obs) -> action`` action selector. For an
+            on-policy data rollout pass the *stochastic* policy; for a
+            deterministic rollout pass a greedy selector.
+        agent_state: Agent state pytree.
+        env: Pure-JAX environment.
+        env_params: Environment parameters.
+        max_steps: Fixed trajectory length (static for XLA).
+        rng: PRNG key.
+
+    Returns:
+        A :class:`Rollout` with leading ``max_steps`` axis and a ``valid``
+        mask delimiting the real episode.
+    """
+    key_reset, key_steps = jax.random.split(rng)
+    obs0, env_state0 = env.reset(key_reset, env_params)
+
+    class _Carry(NamedTuple):
+        obs: chex.Array
+        env_state: EnvState
+        rng: chex.PRNGKey
+        done: chex.Array  # episode already terminated on a previous step
+
+    def _step(carry: _Carry, _):
+        action = act_fn(agent_state, carry.obs)
+        rng, step_key = jax.random.split(carry.rng)
+        next_obs, next_state, reward, done, _info = env.step(
+            step_key, carry.env_state, action, env_params,
+        )
+        # Once the episode has ended, freeze: mask out this and later steps.
+        valid = ~carry.done
+        masked_reward = jnp.where(valid, reward, 0.0)
+        record = (carry.obs, action, masked_reward, done & valid, valid)
+        new_carry = _Carry(
+            obs=next_obs,
+            env_state=next_state,
+            rng=rng,
+            done=carry.done | done,
+        )
+        return new_carry, record
+
+    init = _Carry(obs=obs0, env_state=env_state0, rng=key_steps, done=jnp.bool_(False))
+    _, (obs, action, reward, done, valid) = jax.lax.scan(
+        _step, init, None, length=max_steps,
+    )
+
+    return Rollout(
+        obs=obs,
+        action=action,
+        reward=reward,
+        done=done,
+        valid=valid,
+        total_return=jnp.sum(reward),
+        length=jnp.sum(valid.astype(jnp.int32)),
+    )

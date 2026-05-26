@@ -30,6 +30,7 @@
 | Algorithm | Type | Action Space | Key Features |
 |-----------|------|-------------|--------------|
 | **PPO** | On-policy | Discrete | Clipped surrogate, GAE, mini-batch SGD, multi-GPU |
+| **A2C** | On-policy | Discrete | Synchronous A3C, vectorized actors, n-step advantage |
 | **DQN** | Off-policy | Discrete | Target network, epsilon-greedy, replay buffer |
 | **SAC** | Off-policy | Continuous | Twin Q-networks, auto-tuned temperature, tanh squashing |
 
