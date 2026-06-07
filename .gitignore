@@ -32,6 +32,9 @@ runs/
 *.pt
 *.pth
 
+# Local reference clones (UniLab cloned for study; see docs/research/unilab_async_architecture.md)
+refs/UniLab/
+
 # VitePress / Node
 docs/node_modules/
 docs/.vitepress/cache/

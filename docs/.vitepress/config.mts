@@ -28,6 +28,8 @@ export default defineConfig({
         text: 'Algorithms',
         items: [
           { text: 'PPO', link: '/algorithms/ppo' },
+          { text: 'A2C', link: '/algorithms/a2c' },
+          { text: 'APPO (async)', link: '/algorithms/appo' },
           { text: 'DQN', link: '/algorithms/dqn' },
           { text: 'SAC', link: '/algorithms/sac' },
         ],

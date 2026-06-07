@@ -23,7 +23,9 @@ from vibe_rl.runner.device_utils import (
     split_key_across_devices,
     unreplicate,
 )
-from vibe_rl.runner.evaluator import EvalMetrics, evaluate, jit_evaluate
+from vibe_rl.runner.appo_runner import APPOMetricsHistory, train_appo
+from vibe_rl.runner.evaluator import EvalMetrics, Rollout, evaluate, jit_evaluate, rollout
+from vibe_rl.runner.train_a2c import A2CMetricsHistory, A2CTrainState, train_a2c
 from vibe_rl.runner.train_dqn import DQNTrainResult, train_dqn
 from vibe_rl.runner.train_ppo import PPOMetricsHistory, PPOTrainState, train_ppo
 from vibe_rl.runner.train_ppo_multigpu import train_ppo_multigpu
@@ -43,10 +45,19 @@ __all__ = [
     "EvalMetrics",
     "evaluate",
     "jit_evaluate",
+    "Rollout",
+    "rollout",
     # PPO (PureJaxRL)
     "PPOTrainState",
     "PPOMetricsHistory",
     "train_ppo",
+    # A2C (PureJaxRL, synchronous A3C)
+    "A2CTrainState",
+    "A2CMetricsHistory",
+    "train_a2c",
+    # APPO (asynchronous PPO + V-trace; CPU collector / GPU learner)
+    "APPOMetricsHistory",
+    "train_appo",
     # PPO multi-GPU (jit + NamedSharding)
     "train_ppo_multigpu",
     # DQN (Hybrid)
