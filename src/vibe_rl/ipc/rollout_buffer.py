@@ -103,10 +103,29 @@ class RolloutRingBuffer:
         return cls(handle.num_slots, fields, handle.write_ptr, handle.read_ptr)
 
     # -- producer / consumer ------------------------------------------------
+    #
+    # Single-producer / single-consumer. The producer owns ``write_ptr`` and
+    # the consumer owns ``read_ptr`` (each is written by exactly one process),
+    # so a process reading its *own* pointer needs no lock. The subtle part is
+    # cross-process visibility of the *slot data*: the producer writes the slot
+    # and only then bumps ``write_ptr`` (under its lock). The consumer must
+    # observe that bump through a paired acquire barrier, otherwise on a
+    # weak-memory platform (e.g. Apple Silicon) it could see the new pointer
+    # but stale slot bytes. So the consumer reads ``write_ptr`` *under the same
+    # lock* (`_committed_writes`). The producer reading ``read_ptr`` needs no
+    # barrier: it consumes only an integer, never consumer-written data, and a
+    # stale (smaller) value is merely conservative.
 
     def available(self) -> int:
-        """Number of written-but-unread slots."""
+        """Number of written-but-unread slots (diagnostic, unsynchronized)."""
         return int(self._write_ptr.value) - int(self._read_ptr.value)
+
+    def _committed_writes(self) -> int:
+        """Read ``write_ptr`` under its lock — an acquire barrier that pairs
+        with the producer's release, guaranteeing the slot data the producer
+        wrote before bumping the pointer is visible to this (consumer) process."""
+        with self._write_ptr.get_lock():
+            return int(self._write_ptr.value)
 
     def put(
         self,
@@ -118,7 +137,7 @@ class RolloutRingBuffer:
         """Write one slot. Blocks if the buffer is full. Returns False if
         *stop* was set while waiting."""
         t0 = time.monotonic()
-        while self.available() >= self.num_slots:
+        while int(self._write_ptr.value) - int(self._read_ptr.value) >= self.num_slots:
             if stop is not None and stop.is_set():
                 return False
             if time.monotonic() - t0 > timeout:
@@ -141,7 +160,7 @@ class RolloutRingBuffer:
         """Read one slot (copied out). Blocks until data is available.
         Returns None if *stop* was set while waiting."""
         t0 = time.monotonic()
-        while self.available() <= 0:
+        while self._committed_writes() - int(self._read_ptr.value) <= 0:
             if stop is not None and stop.is_set():
                 return None
             if time.monotonic() - t0 > timeout:
