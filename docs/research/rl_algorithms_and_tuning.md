@@ -82,13 +82,39 @@ policy over 20 episodes:
 | `gridworld_a2c` | **0.9 ± 0.0** (optimal path) | 200k steps |
 | `cartpole_ppo` | **500.0 ± 0.0** | 500k steps, ~8 s |
 
-## 5. Toward large-scale / distributed RL
+## 5. V-trace (off-policy correction for async actor-learners)
+
+When actors run ahead of the learner (async/APPO), the data is generated
+by a *behavior* policy `μ` a few updates stale relative to the *target*
+policy `π`. V-trace (Espeholt et al. 2018, IMPALA, Eq. 1) corrects this
+with truncated importance sampling. With `δ_t = ρ_t (r_t + γ V(x_{t+1}) −
+V(x_t))` and `ρ_t = min(ρ̄, π/μ)`, `c_t = min(c̄, π/μ)`:
+
+```
+v_s = V(x_s) + Σ_{t≥s} γ^{t−s} (Π_{i=s}^{t−1} c_i) δ_t
+    ⟺  acc_t = δ_t + γ(1−done_t) c_t · acc_{t+1}   (reverse scan)
+pg_advantage_s = ρ_s (r_s + γ v_{s+1} − V(x_s))
+```
+
+- `ρ̄` (clip_rho) sets the value fixed point; `c̄ ≤ ρ̄` (clip_c) trades
+  variance for contraction speed. Defaults `ρ̄ = c̄ = 1`.
+- **Reduction to GAE**: with `μ = π` (ratios = 1) and `c̄ = c̄·λ = λ`, the
+  recursion is exactly GAE's, so `v_s` equals GAE returns. V-trace is a
+  strict generalization of GAE with clipped importance weights — this
+  identity is what `tests/test_algorithms/test_vtrace.py` asserts against
+  the trusted `compute_gae`.
+
+Implemented in `src/vibe_rl/algorithms/vtrace.py` as `compute_vtrace(...)`.
+
+## 6. Toward large-scale / distributed RL
 
 The synchronous A2C/PPO design already scales across devices via the
 `NamedSharding` mesh in `src/vibe_rl/sharding.py` (data-parallel actors +
 optional FSDP). The next step for genuinely large-scale off-policy
 throughput is an **IMPALA/V-trace**-style decoupling of actors and a
 learner (Espeholt 2018), which corrects for the policy-lag introduced by
-asynchrony. That requires a distributed-friendly replay path; the current
-`ReplayBuffer` is a single-host NumPy ring buffer and would need to be
-replaced for that regime.
+asynchrony — the V-trace primitive above is the first piece (Phase A of
+the UniLab port plan). That regime still needs a distributed-friendly
+replay path; the current `ReplayBuffer` is a single-host NumPy ring
+buffer and would need the shared-memory treatment described in
+`unilab_async_architecture.md` (Phases B–D).

@@ -164,10 +164,16 @@ with `jnp.asarray(...)` (or `jax.device_put`) at the GPU boundary.
 
 ## Phased proposal
 
-1. **Phase A — V-trace as a synchronous JAX function** (small, low risk):
-   add `compute_vtrace_advantages` next to `compute_gae`, plus tests
-   against the IMPALA reference. This unlocks correct off-policy
-   correction without touching IPC.
+1. **Phase A — V-trace as a synchronous JAX function** ✅ **DONE**:
+   `src/vibe_rl/algorithms/vtrace.py` adds `compute_vtrace(...)` (returning
+   `VTraceReturns(vs, pg_advantages)`) in the same reverse-`lax.scan` style
+   as `compute_gae`, following the seed_rl/IMPALA reference. Tested in
+   `tests/test_algorithms/test_vtrace.py` (14 cases), anchored by the
+   **reduction property**: with matched policies and clips ≥ 1, V-trace
+   `vs` is bit-for-bit GAE returns — a strong cross-check against the
+   already-trusted GAE path. This unlocks correct off-policy correction
+   without touching IPC; its consumer is APPO (Phase C). See the V-trace
+   reference box in `rl_algorithms_and_tuning.md`.
 2. **Phase B — SHM ring buffer + weight sync** as standalone modules in
    `src/vibe_rl/ipc/`, with unit tests using two pytest subprocesses.
 3. **Phase C — APPO algorithm + async runner**: spawn one CPU collector
