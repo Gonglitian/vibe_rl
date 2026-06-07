@@ -17,6 +17,7 @@ from typing import Annotated, Union
 import tyro
 
 from vibe_rl.algorithms.a2c.config import A2CConfig
+from vibe_rl.algorithms.appo.config import APPOConfig
 from vibe_rl.algorithms.dqn.config import DQNConfig
 from vibe_rl.algorithms.ppo.config import PPOConfig
 from vibe_rl.algorithms.sac.config import SACConfig
@@ -30,6 +31,7 @@ AlgoConfig = Annotated[
     Union[
         Annotated[PPOConfig, tyro.conf.subcommand("ppo", prefix_name=False)],
         Annotated[A2CConfig, tyro.conf.subcommand("a2c", prefix_name=False)],
+        Annotated[APPOConfig, tyro.conf.subcommand("appo", prefix_name=False)],
         Annotated[DQNConfig, tyro.conf.subcommand("dqn", prefix_name=False)],
         Annotated[SACConfig, tyro.conf.subcommand("sac", prefix_name=False)],
     ],
@@ -102,6 +104,28 @@ PRESETS: dict[str, tuple[str, TrainConfig]] = {
             runner=RunnerConfig(
                 total_timesteps=300_000,
                 eval_every=10_000,
+            ),
+        ),
+    ),
+    "cartpole_appo": (
+        "APPO on CartPole-v1 (async PPO+V-trace, CPU collector / GPU learner)",
+        TrainConfig(
+            env_id="CartPole-v1",
+            algo=APPOConfig(
+                hidden_sizes=(64, 64),
+                lr=7e-4,
+                optimizer="adam",
+                n_steps=16,
+                num_envs=16,
+                num_slots=4,
+                gamma=0.99,
+                vtrace_lambda=1.0,
+                ent_coef=0.01,
+                vf_coef=0.5,
+            ),
+            runner=RunnerConfig(
+                total_timesteps=400_000,
+                eval_every=20_000,
             ),
         ),
     ),

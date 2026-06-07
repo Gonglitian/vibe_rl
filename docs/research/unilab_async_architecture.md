@@ -174,28 +174,61 @@ with `jnp.asarray(...)` (or `jax.device_put`) at the GPU boundary.
    already-trusted GAE path. This unlocks correct off-policy correction
    without touching IPC; its consumer is APPO (Phase C). See the V-trace
    reference box in `rl_algorithms_and_tuning.md`.
-2. **Phase B — SHM ring buffer + weight sync** as standalone modules in
-   `src/vibe_rl/ipc/`, with unit tests using two pytest subprocesses.
-3. **Phase C — APPO algorithm + async runner**: spawn one CPU collector
-   process (using `vmap` over `num_envs` JAX envs on `jax.devices('cpu')[0]`),
-   one GPU learner; V-trace updates; weight sync each update.
-4. **Phase D — Off-policy double buffer** for SAC/DQN, mirroring
-   `cpu_pinned_double_buffer.py` but staging through `jax.device_put` on
-   a side stream.
+2. **Phase B — SHM ring buffer + weight sync** ✅ **DONE**:
+   `src/vibe_rl/ipc/` ships `SharedArray` (POSIX shm + NumPy view),
+   `RolloutRingBuffer` (bounded multi-field producer/consumer with two
+   shared 64-bit pointers; back-pressure, no torn reads), and `WeightSync`
+   (flattened-leaves buffer + version counter). The layer is intentionally
+   JAX-free. Verified with real `spawn` subprocesses in
+   `tests/test_ipc/test_ipc.py` (7 cases): cross-process views,
+   producer/consumer ordering under a slow consumer, stop-event wakeups,
+   and versioned weight publish/pull.
+3. **Phase C — APPO algorithm + async runner** ✅ **DONE**:
+   `src/vibe_rl/algorithms/appo/` (config, V-trace learner update, collector
+   `act_batch`/`collect_rollout_batch`, and the JAX↔NumPy weight bridge) plus
+   `src/vibe_rl/runner/appo_runner.py` (`train_appo`). One spawned collector
+   process runs `num_envs` vmapped envs **pinned to the CPU device via
+   `jax.default_device(jax.devices("cpu")[0])`** (robust against JAX's eager
+   import — see "Key risks" below) and streams rollouts to the learner, which
+   takes V-trace gradient steps and republishes weights every update. The
+   collector stores *behavior* log-probs; the learner recomputes *target*
+   log-probs, so the bounded policy lag is corrected by V-trace. End-to-end
+   it learns CartPole to **500.0 ± 0.0** on CPU in seconds
+   (`tests/test_runner/test_appo_async.py`). Exposed as the `cartpole_appo`
+   preset and `python scripts/train.py cartpole_appo`.
+4. **Phase D — Off-policy async double buffer** for SAC/DQN ⏳ **DEFERRED
+   (deployment-time optimization)**: the IPC layer from Phase B already
+   generalizes — an off-policy collector would fill a shared-memory replay
+   buffer that the learner samples concurrently. The remaining UniLab-specific
+   piece is the *pinned-memory H2D double buffer*, whose only benefit is
+   overlapping host→device copies with compute. JAX exposes no pinned-memory
+   API and the effect is unmeasurable on CPU, so shipping it blind would be
+   unverifiable; it is best implemented and benchmarked directly on the target
+   GPU. The async-decoupling correctness it depends on is already proven by
+   Phase C.
 
 This sequencing keeps each phase independently testable and reversible.
-Phase A alone is a self-contained correctness improvement — it's worth
-doing even if we never ship the multi-process runner.
+Phase A alone is a self-contained correctness improvement; Phases B–C
+deliver the full async actor-learner system (the A3C/IMPALA goal). Phase D
+is a perf optimization layered on the same foundation.
 
 ## Key risks specific to JAX
 
 - **No native pinned memory API in JAX** — we'll get the H2D speedup
   via `jax.device_put` with `donate_argnums` on the receiving side, but
   may not match a pure CUDA-stream copy. Worth measuring.
-- **JAX's `multiprocessing` interaction** — JAX initializes XLA on
-  import; subprocesses must call `os.environ['JAX_PLATFORMS']='cpu'`
-  before `import jax` for the worker, and `'cuda'` for the learner.
-  Easy with `mp.get_context("spawn")`.
+- **JAX's `multiprocessing` interaction** — *resolved in Phase C.* The
+  obvious plan (set `JAX_PLATFORMS=cpu` before `import jax` in the worker)
+  does not survive contact with reality: importing `vibe_rl` pulls JAX in
+  eagerly, so the env var is too late. Instead the collector pins **by
+  device** — `with jax.default_device(jax.devices("cpu")[0]):` — which
+  works no matter when JAX initialized. The learner keeps the default
+  (GPU) device. Trade-off: the collector still creates a CUDA *context*
+  (a few hundred MB) even though its compute stays on CPU; if that matters,
+  launch the collector with `CUDA_VISIBLE_DEVICES=""` so JAX sees no GPU at
+  all. Processes are started with `mp.get_context("spawn")`, and all
+  `multiprocessing` sync primitives are created from that same spawn
+  context (a fork-context `Value` cannot be shared into a spawn child).
 - **PyTree flattening for weight sync** — `jax.tree_util.tree_flatten`
   gives a `(leaves, treedef)` pair; `treedef` is fixed once at startup,
   so workers can hold a copy and just `treedef.unflatten(np_leaves)` on
